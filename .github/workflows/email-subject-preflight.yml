@@ -1,0 +1,75 @@
+name: Email subject docs preflight
+on:
+  push:
+    branches: [ci/email-subject-round-trip]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  DOCS_SHA: af93ed1b2e2d78be8278b262c33377457ed2018c
+  WEBSITE_SHA: 8af34c30d47ec2f08e289b6ac3ce421db665f2a9
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.10', '3.x']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.DOCS_SHA }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+      - name: Verify exact docs revision and run checker tests
+        run: |
+          test "$(git rev-parse HEAD)" = "$DOCS_SHA"
+          test "$(git rev-parse HEAD^)" = 9da1f042e18513bb2da1c4725b6e9c9523e32ada
+          git diff --check HEAD^ HEAD
+          node --test scripts/test_pr_template.cjs scripts/test_manual_pr_build.cjs
+          python -m unittest discover -s scripts -p 'test_*.py' -v
+      - name: Run the exact README example
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          readme = Path("Email-Injection/README.md").read_text()
+          section = readme.split("## Local email subject round-trip check", 1)[1]
+          example = section.split("```python\n", 1)[1].split("```", 1)[0]
+          exec(compile(example, "Email-Injection/README.md", "exec"))
+          PY
+  preview:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.DOCS_SHA }}
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: OWASP/OWASP-Hunting
+          ref: ${{ env.WEBSITE_SHA }}
+          path: site
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22'
+      - name: Build and check refreshed category preview
+        working-directory: site
+        run: |
+          test "$(git -C ../source rev-parse HEAD)" = "$DOCS_SHA"
+          test "$(git rev-parse HEAD)" = "$WEBSITE_SHA"
+          npm ci --no-audit --no-fund
+          node scripts/payload-catalog/generate.mjs --source ../source --out public/payload-catalog
+          npm run catalog:validate
+          npm run build
+          page=out/payloads/email-injection/index.html
+          grep -Fq 'Local email subject round-trip check' "$page"
+          grep -Fq 'All three subjects round-tripped exactly once.' "$page"
