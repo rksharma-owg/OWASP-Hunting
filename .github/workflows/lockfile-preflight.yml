@@ -1,0 +1,87 @@
+name: Lockfile docs preflight
+on:
+  push:
+    branches: [ci/lockfile-consistency]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  DOCS_SHA: 5dd76068f03159350733ed70e0c66999a1418b94
+  WEBSITE_SHA: 09fdfa47071b8433e75d67e69d7b8348b9a77d2b
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.10', '3.x']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.DOCS_SHA }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+      - name: Verify exact docs revision and run checker tests
+        run: |
+          test "$(git rev-parse HEAD)" = "$DOCS_SHA"
+          test "$(git rev-parse HEAD^)" = f345e9640b4f715d11490a48bd8ce517ee0f7dad
+          git diff --check HEAD^ HEAD
+          node --test scripts/test_pr_template.cjs scripts/test_manual_pr_build.cjs
+          python -m unittest discover -s scripts -p 'test_*.py' -v
+      - name: Run the exact README example
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          readme = Path("Supply-Chain-CI-CD/README.md").read_text()
+          section = readme.split("## Local lockfile consistency check", 1)[1]
+          example = section.split("```bash\n", 1)[1].split("```", 1)[0]
+          import subprocess
+          subprocess.run(["bash", "-e"], input=example, text=True, check=True)
+          PY
+  preview:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.DOCS_SHA }}
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: OWASP/OWASP-Hunting
+          ref: ${{ env.WEBSITE_SHA }}
+          path: site
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22'
+      - name: Run the exact README example with Node 22
+        working-directory: source
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          readme = Path("Supply-Chain-CI-CD/README.md").read_text()
+          section = readme.split("## Local lockfile consistency check", 1)[1]
+          example = section.split("```bash\n", 1)[1].split("```", 1)[0]
+          import subprocess
+          subprocess.run(["bash", "-e"], input=example, text=True, check=True)
+          PY
+      - name: Build and check refreshed category preview
+        working-directory: site
+        run: |
+          test "$(git -C ../source rev-parse HEAD)" = "$DOCS_SHA"
+          test "$(git rev-parse HEAD)" = "$WEBSITE_SHA"
+          npm ci --no-audit --no-fund
+          node scripts/payload-catalog/generate.mjs --source ../source --out public/payload-catalog
+          npm run catalog:validate
+          npm run build
+          page=out/payloads/supply-chain-ci-cd/index.html
+          grep -Fq 'Local lockfile consistency check' "$page"
+          grep -Fq 'fixture-dep@1.0.0 does not satisfy fixture-dep@2.0.0' "$page"
